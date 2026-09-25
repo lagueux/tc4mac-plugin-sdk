@@ -29,10 +29,13 @@ public protocol FileSystemPlugin: Sendable {
     func list(_ path: String) -> AsyncThrowingStream<[PluginPayload.Entry], Error>
     func stat(_ path: String) async throws -> PluginPayload.Entry
 
-    func read(_ path: String) -> AsyncThrowingStream<Data, Error>
-    /// Writes a whole file. Resumable plugins receive `resumeAt` — the byte
-    /// offset already present at the destination.
-    func write(_ path: String, data: Data, resumeAt: UInt64?) async throws
+    /// Opens `path` for reading from `offset` (resume). Bytes are PULLED a
+    /// chunk at a time (SDK 2), so memory stays bounded whatever the size.
+    func openRead(_ path: String, offset: UInt64) async throws -> any PluginReadStream
+    /// Opens `path` for writing. Nothing may appear under `path` until the
+    /// stream commits, and an abort leaves no trace. Resumable plugins
+    /// receive `resumeAt` — the byte offset already present at the destination.
+    func openWrite(_ path: String, resumeAt: UInt64?) async throws -> any PluginWriteStream
 
     func makeDirectory(_ path: String) async throws
     func delete(_ path: String, isDirectory: Bool) async throws
@@ -141,4 +144,19 @@ public enum PluginOperation: String, Sendable, Codable, Equatable {
     case calculateSize
     case search
     case synchronize
+}
+
+/// An open file being read (SDK 2): each `read` returns up to `maxBytes` of
+/// the next bytes, and an EMPTY result means end of file.
+public protocol PluginReadStream: Sendable {
+    func read(upTo maxBytes: Int) async throws -> Data
+    func close() async
+}
+
+/// An open file being written (SDK 2): chunks arrive in order; `commit`
+/// publishes the file under its name, `abort` discards everything.
+public protocol PluginWriteStream: Sendable {
+    func write(_ data: Data) async throws
+    func commit() async throws
+    func abort() async
 }

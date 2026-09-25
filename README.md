@@ -5,7 +5,7 @@ only on Foundation — writing a plugin never means taking on the app's
 internals.
 
 ```swift
-.package(url: "https://github.com/lagueux/tc4mac-plugin-sdk.git", from: "1.0.0")
+.package(url: "https://github.com/lagueux/tc4mac-plugin-sdk.git", from: "2.0.0")
 ```
 
 ## The four kinds of plugin
@@ -36,7 +36,7 @@ The user installs and removes plugins in **Configuration ▸ Plugins**.
 Installing is not consenting to run: a plugin starts only once it is also
 switched on, and never if its signature cannot be verified.
 
-## Two rules worth knowing before you start
+## Three rules worth knowing before you start
 
 **Declare what you can actually do.** Every plugin type carries a capability
 set. tc4mac gates its dialogs on it, so an action you do not declare is never
@@ -45,6 +45,15 @@ offered — better than offering it and failing halfway.
 **Progress is also cancellation.** `PluginHostServices.report` returns `false`
 once the user cancels. A plugin that never reports progress cannot be
 interrupted. Call it during any long operation and stop when it says so.
+
+**File bytes are pulled, a chunk at a time (SDK 2).** A file-system plugin
+answers `fs.openRead` / `fs.readChunk` (an empty chunk is end of file) and
+`fs.openWrite` / `fs.writeChunk` / `fs.commitWrite` / `fs.abortWrite`. tc4mac
+asks for the next chunk only when it has room, so memory stays bounded
+whatever the file size. A written file must stay invisible under its name
+until `fs.commitWrite` — stage it elsewhere and publish on commit — and
+`fs.abortWrite` must leave no trace. SDK 2 replaced SDK 1's whole-file
+`fs.read` / `fs.write`; tc4mac refuses plugins built against SDK 1.
 
 ## Samples
 

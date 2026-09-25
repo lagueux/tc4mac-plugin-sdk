@@ -94,8 +94,19 @@ public enum PluginWire {
         // File-system plugin
         public static let list = "fs.list"
         public static let stat = "fs.stat"
-        public static let read = "fs.read"
-        public static let write = "fs.write"
+        // Bytes move by PULL (SDK 2): the host opens a handle and asks for the
+        // next chunk only when it has room, so neither side ever holds more
+        // than a chunk or two — whatever the file size. SDK 1's fs.read
+        // pushed a whole file as fast as the plugin could, and fs.write sent
+        // the whole file as ONE frame (so nothing past ~48 MB could be
+        // written at all) — audit 2026-08-31 C7.
+        public static let openRead = "fs.openRead"
+        public static let readChunk = "fs.readChunk"
+        public static let closeRead = "fs.closeRead"
+        public static let openWrite = "fs.openWrite"
+        public static let writeChunk = "fs.writeChunk"
+        public static let commitWrite = "fs.commitWrite"
+        public static let abortWrite = "fs.abortWrite"
         public static let makeDirectory = "fs.mkdir"
         public static let delete = "fs.delete"
         public static let rename = "fs.rename"
@@ -142,7 +153,16 @@ public enum PluginWire {
 
     /// Bumped when the envelope or a payload changes incompatibly. The host
     /// refuses a plugin built against a newer one rather than guessing.
-    public static let sdkVersion = 1
+    public static let sdkVersion = 2
+
+    /// The oldest plugin SDK the host still speaks. SDK 2 replaced the push-
+    /// style fs.read / fs.write with pull-style handles; nothing had shipped,
+    /// so there is no SDK-1 compatibility path (owner 2026-09-25).
+    public static let minimumSDKVersion = 2
+
+    /// The most a read or write chunk carries. Base64 inside JSON makes a
+    /// frame ~4/3 of this plus the envelope — far under `maxFrameLength`.
+    public static let maxChunkBytes = 8 << 20
 
     // MARK: - Framing
 
@@ -156,6 +176,18 @@ public enum PluginWire {
         framed.append(UInt8(truncatingIfNeeded: length))
         framed.append(payload)
         return framed
+    }
+
+    /// `frame` for the HOST side (audit 2026-08-31 C7): refuses a payload the
+    /// receiver would reject anyway — and one a UInt32 length cannot even
+    /// describe, where `frame` itself would TRAP. `frame` keeps its signature
+    /// because plugin authors compile against it from the public SDK.
+    public static func checkedFrame(_ payload: Data) throws -> Data {
+        guard payload.count <= maxFrameLength else {
+            throw PluginError.failed(
+                "message too large for the plugin wire: \(payload.count) bytes, max \(maxFrameLength)") // l10n:exempt: diagnostic
+        }
+        return frame(payload)
     }
 
     /// The frame length from a 4-byte header, refusing an implausible one.
@@ -174,8 +206,8 @@ public enum PluginWire {
 // MARK: - Payloads
 
 /// Payloads are small and explicit so both sides stay readable. File bytes
-/// travel base64 inside JSON, which is the one place this wire is wasteful;
-/// bulk transfers move to a file handle when the packer type lands.
+/// travel base64 inside JSON in bounded chunks (SDK 2) — ~4/3 the wire size,
+/// the one place this wire is wasteful.
 public enum PluginPayload {
     public struct Path: Codable, Sendable {
         public var path: String
@@ -211,15 +243,57 @@ public enum PluginPayload {
         public init(data: Data) { self.data = data }
     }
 
-    public struct Write: Codable, Sendable {
+    /// fs.openRead: read `path` starting `offset` bytes in (resume).
+    public struct OpenRead: Codable, Sendable {
         public var path: String
-        public var data: Data
-        public var resumeAt: UInt64?
-
-        public init(path: String, data: Data, resumeAt: UInt64? = nil) {
+        public var offset: UInt64
+        public init(path: String, offset: UInt64 = 0) {
             self.path = path
-            self.data = data
+            self.offset = offset
+        }
+    }
+
+    /// fs.openWrite: bytes for `path`, which must stay INVISIBLE under that
+    /// name until fs.commitWrite (stage under another name, publish on commit)
+    /// and vanish on fs.abortWrite — the all-or-nothing publish every tc4mac
+    /// backend gives. `resumeAt`: the offset already present, for plugins
+    /// declaring `.resume`.
+    public struct OpenWrite: Codable, Sendable {
+        public var path: String
+        public var resumeAt: UInt64?
+        public init(path: String, resumeAt: UInt64? = nil) {
+            self.path = path
             self.resumeAt = resumeAt
+        }
+    }
+
+    /// The reply to fs.openRead / fs.openWrite, and the argument of every
+    /// call on that open file. Handles are the plugin's to number.
+    public struct Handle: Codable, Sendable, Equatable {
+        public var handle: Int
+        public init(handle: Int) { self.handle = handle }
+    }
+
+    /// fs.readChunk: up to `maxBytes` (never above `PluginWire.maxChunkBytes`)
+    /// of the next bytes. The reply is a `Chunk`; an EMPTY chunk means end
+    /// of file.
+    public struct ReadChunk: Codable, Sendable {
+        public var handle: Int
+        public var maxBytes: Int
+        public init(handle: Int, maxBytes: Int) {
+            self.handle = handle
+            self.maxBytes = maxBytes
+        }
+    }
+
+    /// fs.writeChunk: the next bytes, in order. The reply is empty; the host
+    /// sends the next chunk only after it.
+    public struct WriteChunk: Codable, Sendable {
+        public var handle: Int
+        public var data: Data
+        public init(handle: Int, data: Data) {
+            self.handle = handle
+            self.data = data
         }
     }
 
