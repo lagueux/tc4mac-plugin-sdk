@@ -1,0 +1,91 @@
+# Changelog
+
+## 3.0.0
+
+The public SDK now matches the SDK tc4mac builds against. The wire protocol
+is unchanged (SDK 2, the same frames byte for byte), so plugins already
+compiled against 2.x keep loading in tc4mac. Source code written against
+2.x needs the changes below to build against 3.0.0.
+
+### Added
+
+- `PluginServer`: the out-of-process runtime. It reads frames from standard
+  input, performs the `hello` handshake, dispatches requests concurrently to
+  your `FileSystemPlugin`, `PackerPlugin`, `ViewerPlugin` and
+  `ContentProvider`, writes the replies, handles `cancel`, and cleans up at
+  end of input. A plugin no longer carries its own framing loop.
+- Keep-alive and cancel host services (SDK 2): `PluginWire.HostServices`
+  with `.singleReplyKeepAlive` (bit `1`) and `.requestCancellation` (bit
+  `2`), `PluginWire.HostHello`, `PluginWire.Method.cancel`,
+  `PluginPayload.Cancel`, `PluginPayload.Progress`, and the
+  `PluginProgressReporting` protocol. `PluginServer` sends keep-alive frames
+  only when the host granted bit `1`.
+- Capability protocols: `WritableFileSystemPlugin`,
+  `DeletableFileSystemPlugin`, `DirectoryCreatingFileSystemPlugin`,
+  `RenamableFileSystemPlugin`, `ResumableFileSystemPlugin`,
+  `WritablePackerPlugin`.
+- `PluginManifest.executable`, manifest validation
+  (`validationIssue(...)`, `PluginManifestValidationIssue`) and
+  `HostVersion(exactly:)`.
+- `SamplePluginMemoryFS`, a complete sample plugin built on `PluginServer`,
+  and the SDK test suite (golden wire frames included).
+
+### Changed
+
+- `PluginHostServices` is a struct built from the handshake, not a protocol
+  the host implements: `granted`, `progress` (nil unless keep-alive was
+  granted), `supportsCancellation`, `require(_:)`, `.none`.
+- `capabilities` on `FileSystemPlugin` and `PackerPlugin` is derived from
+  the protocols a type adopts.
+- `PackerOptions.init(savePaths:compressionLevel:)`.
+
+### Removed
+
+- `XPCContentProvider`, its XPC protocol and `FieldDescriptorDTO`, and
+  `PluginWire.Method.execute` (`fs.execute`): never used by tc4mac.
+- From `FileSystemPlugin`: `execute(_:on:)`, `operationWillBegin`,
+  `operationDidEnd`, and the types `PluginExecVerb`, `PluginExecResult`,
+  `PluginOperation`; capability bits `.session`,
+  `.ownConnectionPerTransfer`, `.backedByLocalFiles`.
+- From `PackerPlugin`: `canHandle(fileAt:)`, `delete(_:from:services:)`,
+  `nextVolume(after:)`; capability bits `.modify`, `.delete`,
+  `.multipleFiles`, `.options`, `.detectByContent`, `.searchable`,
+  `.encrypt`, `.solid`, `.multiVolume`; `PackerOptions.moveFiles` and
+  `.encrypt`; `ArchiveEntryHeader.posixPermissions`.
+- From `ViewerPlugin`: `thumbnail(forFileAt:maxSize:prefix:)`;
+  `ViewerContent.richText`; `ViewerOptions.fitToWindow`, `.fitLargerOnly`,
+  `.center`.
+- `PluginHostServices.log`, `request` and `secret`, and the types
+  `PluginLogEvent`, `PluginPrompt`, `PluginSecretOperation`.
+
+### Migrating from 2.x
+
+1. Update the dependency: `.package(url: "https://github.com/lagueux/tc4mac-plugin-sdk.git", from: "3.0.0")`.
+2. Replace your hand-written framing loop in `main.swift` with
+   `await PluginServer(id: ..., displayName: ..., fileSystem: ..., packer: ..., viewer: ..., content: ...).run()`.
+   Delete your own `hello`, frame reading and dispatch code.
+3. Change `connect(services: any PluginHostServices)` to
+   `connect(services: PluginHostServices)`, and the `services:` parameter
+   of `extract` and `pack` the same way. Report progress through
+   `services.progress?.report(...)`; when it returns `false`, stop and throw
+   `PluginError.cancelled`. Call `log`, `request` or `secret` nowhere: they
+   are gone and tc4mac never answered them.
+4. Stop declaring `capabilities` by hand. Adopt the protocol for each write
+   you support instead: `openWrite` → `WritableFileSystemPlugin`, `delete` →
+   `DeletableFileSystemPlugin`, `makeDirectory` →
+   `DirectoryCreatingFileSystemPlugin`, `rename` →
+   `RenamableFileSystemPlugin`, `probe` → `ResumableFileSystemPlugin`,
+   `pack` → `WritablePackerPlugin`. Read-only plugins adopt nothing extra.
+5. Delete implementations of removed members (`execute`,
+   `operationWillBegin`, `operationDidEnd`, `canHandle`, `nextVolume`,
+   packer `delete`, `thumbnail`). Replace `ViewerContent.richText` with
+   `.html` or `.text`. Drop removed option and capability bits from your
+   code.
+6. If you used `XPCContentProvider`, serve the provider through
+   `PluginServer(content:)` instead.
+
+## 2.0.0
+
+File bytes are pulled in bounded chunks (`fs.openRead` / `fs.readChunk`,
+`fs.openWrite` / `fs.writeChunk` / `fs.commitWrite` / `fs.abortWrite`),
+replacing SDK 1's whole-file `fs.read` / `fs.write`.
