@@ -63,6 +63,20 @@ final class PipeClient: @unchecked Sendable {
         }
     }
 
+    /// Runs a plugin executable as a child process on the same pipes, as
+    /// the host does. Closes this side's copies of the child's ends so the
+    /// child sees end of input when `closeInput()` is called.
+    func launch(_ executable: URL) throws -> Process {
+        let process = Process()
+        process.executableURL = executable
+        process.standardInput = hostToPlugin
+        process.standardOutput = pluginToHost
+        try process.run()
+        try hostToPlugin.fileHandleForReading.close()
+        try pluginToHost.fileHandleForWriting.close()
+        return process
+    }
+
     func sendRequest(id: Int, method: String, payload: Data = Data()) throws {
         let request = PluginWire.Request(id: id, method: method, payload: payload)
         let framed = try PluginWire.checkedFrame(try PluginWire.encode(request))
