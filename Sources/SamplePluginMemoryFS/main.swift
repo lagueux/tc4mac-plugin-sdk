@@ -6,6 +6,12 @@ import TCPluginSDK
 /// It serves a small tree held in memory, exercising handshake, streamed
 /// listing, pull-based read, staged write, mkdir, delete, rename, probe,
 /// cancellation, and content fields without network or disk state.
+///
+/// `/slow.bin` shows the SDK 2 host services in use: opening it takes a
+/// while, reports progress through the services granted at `connect` (so
+/// keep-alive frames reach the host only when it advertised
+/// `.singleReplyKeepAlive`), and stops with `PluginError.cancelled` as soon as
+/// the host cancels the request.
 private actor MemoryStore {
     private var files: [String: Data] = [
         // The served tree is sample content, not app UI — hence the markers.
@@ -128,10 +134,50 @@ private actor MemoryWriteStream: PluginWriteStream {
     }
 }
 
+/// The services the host granted at handshake, kept for later requests.
+private actor GrantedServices {
+    private(set) var current = PluginHostServices.none
+
+    func set(_ services: PluginHostServices) {
+        current = services
+    }
+}
+
+/// A deliberately slow open: `steps` pauses, each followed by a progress
+/// report. `report` returning false means the host cancelled.
+private enum SlowOpen {
+    static let path = "/slow.bin"
+    static let steps = 20
+    static let pause = Duration.milliseconds(100)
+    static let contents = Data("slow but complete\n".utf8) // l10n:exempt: sample data
+
+    static func run(services: PluginHostServices) async throws {
+        for step in 1...steps {
+            try await Task.sleep(for: pause)
+            if let progress = services.progress {
+                let report = PluginProgress(
+                    source: path,
+                    bytesTransferred: Int64(step),
+                    totalBytes: Int64(steps),
+                    percent: step * 100 / steps)
+                guard await progress.report(report) else { throw PluginError.cancelled }
+            }
+            // Without the keep-alive service there is no report to answer
+            // false, but a host `cancel` still cancels this task.
+            if Task.isCancelled { throw PluginError.cancelled }
+        }
+    }
+}
+
 private struct MemoryFileSystemPlugin:
     WritableFileSystemPlugin, DeletableFileSystemPlugin, DirectoryCreatingFileSystemPlugin,
     RenamableFileSystemPlugin, ResumableFileSystemPlugin {
     let store = MemoryStore()
+    let granted = GrantedServices()
+
+    func connect(services: PluginHostServices) async throws {
+        await granted.set(services)
+    }
 
     func list(_ path: String) -> AsyncThrowingStream<[PluginPayload.Entry], Error> {
         let store = self.store
@@ -167,6 +213,10 @@ private struct MemoryFileSystemPlugin:
     }
 
     func openRead(_ path: String, offset: UInt64) async throws -> any PluginReadStream {
+        if path == SlowOpen.path {
+            try await SlowOpen.run(services: await granted.current)
+            return MemoryReadStream(data: SlowOpen.contents, offset: offset)
+        }
         let data = try await store.contents(of: path)
         return MemoryReadStream(data: data, offset: offset)
     }

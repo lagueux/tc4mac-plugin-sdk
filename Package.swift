@@ -15,6 +15,6 @@ let package = Package(
         // A working file-system and content plugin built on `PluginServer`,
         // exactly as a third party would write one. Not a product.
         .executableTarget(name: "SamplePluginMemoryFS", dependencies: ["TCPluginSDK"]),
-        .testTarget(name: "TCPluginSDKTests", dependencies: ["TCPluginSDK"])
+        .testTarget(name: "TCPluginSDKTests", dependencies: ["TCPluginSDK", "SamplePluginMemoryFS"])
     ]
 )
