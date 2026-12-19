@@ -5,7 +5,7 @@ only on Foundation — writing a plugin never means taking on the app's
 internals.
 
 ```swift
-.package(url: "https://github.com/lagueux/tc4mac-plugin-sdk.git", from: "3.0.0")
+.package(url: "https://github.com/lagueux/tc4mac-plugin-sdk.git", from: "3.1.0")
 ```
 
 ## The four kinds of plugin
@@ -74,7 +74,8 @@ lets a plugin send keep-alive progress frames on a long single-reply request,
 each of which extends that request's deadline; bit `2`
 (`.requestCancellation`) means tc4mac sends a `cancel` frame for a request
 it abandons. `PluginServer` hands you the result as a `PluginHostServices`
-in `connect(services:)` and in `extract`/`pack`. `services.progress` is
+in `connect(services:)`, `extract`/`pack`, and
+`ViewerPlugin.render(fileAt:options:services:)`. `services.progress` is
 present only when keep-alive was granted, and its `report(_:)` returns
 `false` once the user cancels; stop and throw `PluginError.cancelled` then.
 `PluginServer` also cancels the Swift task of a request named by a host
@@ -83,13 +84,14 @@ long loops. A plugin that never reports progress cannot be interrupted
 except through that task cancellation. `services.supportsCancellation` and
 `services.require(_:)` let you test for a service rather than assume it.
 
-Keep-alives reach the host from `archive.extract`, `archive.pack` and the six
-long file-system methods (`fs.openRead`, `fs.readChunk`, `fs.writeChunk`,
-`fs.commitWrite`, `fs.delete`, `fs.rename`). **`viewer.render` has no
-keep-alive route in 3.0:** `ViewerPlugin.render` receives no services, so a
-render must finish within the host's deadline. A route is planned for 3.1.
-The sample's `/slow.bin` (in `Sources/SamplePluginMemoryFS`) shows
-keep-alive and cancel in use.
+Keep-alives reach the host from `archive.extract`, `archive.pack`,
+`viewer.render`, and the six long file-system methods (`fs.openRead`,
+`fs.readChunk`, `fs.writeChunk`, `fs.commitWrite`, `fs.delete`,
+`fs.rename`). A `ViewerPlugin` can keep implementing the 2-arg
+`render(fileAt:options:)` (source-compatible with 3.0) or override
+`render(fileAt:options:services:)` (added in 3.1) to report keep-alive
+progress and stop on cancellation. The sample's `/slow.bin` (in
+`Sources/SamplePluginMemoryFS`) shows keep-alive and cancel in use.
 
 **File bytes are pulled, a chunk at a time (SDK 2).** A file-system plugin
 answers `fs.openRead` / `fs.readChunk` (an empty chunk is end of file) and

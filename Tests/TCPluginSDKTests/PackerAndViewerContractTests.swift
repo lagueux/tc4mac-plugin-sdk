@@ -256,6 +256,34 @@ private struct MarkdownishViewer: ViewerPlugin {
     }
 }
 
+/// A 3.1-style viewer that reports progress through `services.progress` and
+/// stops with `.cancelled` when the host cancels.
+private final class ProgressViewer: ViewerPlugin, @unchecked Sendable {
+    let steps: Int
+    var completedSteps = 0
+
+    init(steps: Int = 4) { self.steps = steps }
+
+    func priority(forFileAt url: URL, prefix: Data) async -> ViewerPriority { .preferred }
+
+    func render(fileAt url: URL, options: ViewerOptions) async throws -> ViewerContent {
+        try await render(fileAt: url, options: options, services: .none)
+    }
+
+    func render(
+        fileAt url: URL, options: ViewerOptions, services: PluginHostServices
+    ) async throws -> ViewerContent {
+        for step in 1...steps {
+            if let progress = services.progress, !(await progress.report(
+                PluginProgress(source: url.lastPathComponent, percent: step * 100 / steps))) {
+                throw PluginError.cancelled
+            }
+            completedSteps = step
+        }
+        return .text("rendered \(completedSteps)")
+    }
+}
+
 @Suite("Viewer plugin contract")
 struct ViewerPluginContractTests {
     @Test("priority decides the winner, and the host can simply take the highest")
@@ -322,5 +350,42 @@ struct ViewerPluginContractTests {
         let encoded = try? JSONEncoder().encode(options)
         let decoded = encoded.flatMap { try? JSONDecoder().decode(ViewerOptions.self, from: $0) }
         #expect(decoded == options)
+    }
+
+    @Test("a 3.0 viewer plugin called through any ViewerPlugin forwards render(services:) to render(fileAt:options:)")
+    func legacyViewerUsesDefaultServicesForwarding() async throws {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("legacy-viewer-\(UUID().uuidString).md")
+        try Data("compat".utf8).write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+
+        let reporter = CancellingReporter()
+        let existential: any ViewerPlugin = MarkdownishViewer()
+        let rendered = try await existential.render(
+            fileAt: url, options: [], services: grantedServices(reporter))
+        #expect(rendered == .html("<h1>compat</h1>"))
+        #expect(reporter.reports == 0)
+    }
+
+    @Test("a 3.1 viewer plugin called through any ViewerPlugin receives services, reports progress, and stops on cancel")
+    func progressiveViewerReceivesServicesAndCancels() async throws {
+        let url = URL(filePath: "/tmp/big.doc")
+
+        let cancelling = CancellingReporter(cancelAfter: 2)
+        let viewer = ProgressViewer(steps: 5)
+        let existential: any ViewerPlugin = viewer
+        await #expect(throws: PluginError.cancelled) {
+            _ = try await existential.render(
+                fileAt: url, options: [], services: grantedServices(cancelling))
+        }
+        #expect(viewer.completedSteps == 2)
+        #expect(cancelling.reports == 3)
+
+        let noProgressViewer = ProgressViewer(steps: 3)
+        let noProgressExistential: any ViewerPlugin = noProgressViewer
+        let rendered = try await noProgressExistential.render(
+            fileAt: url, options: [], services: .none)
+        #expect(rendered == .text("rendered 3"))
+        #expect(noProgressViewer.completedSteps == 3)
     }
 }

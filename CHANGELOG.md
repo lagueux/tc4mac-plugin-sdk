@@ -1,5 +1,38 @@
 # Changelog
 
+## 3.1.0
+
+Additive release adding negotiated keep-alive and cancellation support to
+`viewer.render`. 100% source-compatible with 3.0.0 (existing 2-arg
+`ViewerPlugin` conformers continue to build unchanged via the default
+forwarding extension). The wire protocol is unchanged
+(`PluginWire.sdkVersion == 2`), and `Sources/TCPluginSDK` again matches the
+SDK tc4mac builds against byte for byte.
+
+### Added
+
+- `ViewerPlugin.render(fileAt:options:services:)` with a default extension
+  forwarding to `render(fileAt:options:)`, resolving the 3.0.0 limitation
+  where `viewer.render` had no keep-alive route. When the host grants
+  `.singleReplyKeepAlive`, reporting progress through
+  `services.progress?.report(_:)` emits non-final keep-alive frames that
+  extend the `viewer.render` inactivity deadline and returns `false` once
+  the host cancels.
+- `PluginServer` now passes `makeServices(requestID:)` to `viewer.render`
+  alongside `archive.extract` and `archive.pack`, tagging negotiated
+  keep-alive frames with the exact request id and cancelling the render task
+  when the host sends a `cancel` frame.
+- SDK contract and `PluginServer` dispatch tests covering 3.0 default
+  forwarding, 3.1 progress reporting and cancellation, negotiated vs.
+  unnegotiated keep-alive gating, wire `cancel`, and concurrent
+  `viewer.render` request-id binding.
+
+### Known limits
+
+- `PluginProgress.source` is required, so a plugin cannot send a keep-alive
+  without a source through the SDK, although the wire allows every
+  `PluginPayload.Progress` field to be absent.
+
 ## 3.0.0
 
 The public SDK now matches the SDK tc4mac builds against. The wire protocol
