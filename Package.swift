@@ -11,6 +11,10 @@ let package = Package(
         .library(name: "TCPluginSDK", targets: ["TCPluginSDK"])
     ],
     targets: [
-        .target(name: "TCPluginSDK")
+        .target(name: "TCPluginSDK"),
+        // A working file-system and content plugin built on `PluginServer`,
+        // exactly as a third party would write one. Not a product.
+        .executableTarget(name: "SamplePluginMemoryFS", dependencies: ["TCPluginSDK"]),
+        .testTarget(name: "TCPluginSDKTests", dependencies: ["TCPluginSDK"])
     ]
 )

@@ -1,34 +1,55 @@
 import Foundation
 
-/// What a plugin may ask the host to do on its behalf (Plugin System §3):
-/// TC hands a WFX plugin three function pointers at `FsInit` — ProgressProc,
-/// LogProc, RequestProc — plus a CryptProc for stored passwords, and a WCX
-/// plugin gets the same progress/cancel contract through ProcessDataProc.
-/// This is the one native equivalent, shared by every plugin type.
+/// What the host granted a plugin at handshake (Plugin System §3): the
+/// `HostHello.services` bits, and the services that follow from them. A
+/// service the host did not grant is absent, never a silent stand-in, so a
+/// plugin can tell "not offered" from "offered and declined".
 ///
-/// Two rules follow TC's design deliberately:
-/// - **Cancellation only exists where progress is reported.** `report` returns
-///   false when the user has cancelled; a plugin that never calls it cannot be
-///   interrupted, exactly as in TC.
-/// - **Plugins never present windows.** Every prompt is host-rendered through
-///   `request`, so an out-of-process plugin cannot own UI in the host's window
-///   space — and the host's own translations are used.
-public protocol PluginHostServices: Sendable {
+/// TC hands a WFX plugin a ProgressProc at `FsInit`, and a WCX plugin gets the
+/// same progress/cancel contract through ProcessDataProc. The wire carries
+/// that one service: progress, through keep-alive frames on a long request,
+/// and the cancellation that comes back through it. Cancellation only exists
+/// where progress is reported, exactly as in TC.
+public struct PluginHostServices: Sendable {
+    /// The host's `HostHello.services` bits. Unknown bits are kept, and
+    /// ignored, as the wire requires.
+    public let granted: PluginWire.HostServices
+
+    /// Where progress goes. Present only when the host granted
+    /// `.singleReplyKeepAlive` and something receives the reports.
+    public let progress: (any PluginProgressReporting)?
+
+    /// True when the host sends `cancel` for a request it abandons.
+    public var supportsCancellation: Bool { granted.contains(.requestCancellation) }
+
+    public init(granted: PluginWire.HostServices, progress: (any PluginProgressReporting)? = nil) {
+        self.granted = granted
+        self.progress = granted.contains(.singleReplyKeepAlive) ? progress : nil
+    }
+
+    public init(hostHello: PluginWire.HostHello, progress: (any PluginProgressReporting)? = nil) {
+        self.init(granted: hostHello.hostServices, progress: progress)
+    }
+
+    /// Nothing granted: what a plugin gets from a host older than the
+    /// service bits.
+    public static let none = PluginHostServices(granted: [])
+
+    /// Refuses, with `PluginError.notSupported`, unless every bit of
+    /// `services` was granted.
+    public func require(_ services: PluginWire.HostServices) throws {
+        guard granted.isSuperset(of: services) else {
+            throw PluginError.notSupported(
+                "The host does not offer this service.") // l10n:exempt: boundary key
+        }
+    }
+}
+
+/// Receives a plugin's progress reports.
+public protocol PluginProgressReporting: Sendable {
     /// Progress for a running operation. Returns false once the user has
     /// cancelled: the plugin must then stop and report `.cancelled`.
     func report(_ progress: PluginProgress) async -> Bool
-
-    /// A line for the operation log (TC's LogProc).
-    func log(_ event: PluginLogEvent) async
-
-    /// Asks the user something. Nil means they dismissed it — the plugin must
-    /// treat that as a cancel, never as an empty answer.
-    func request(_ prompt: PluginPrompt) async -> String?
-
-    /// The password store (TC's CryptProc against its master-password vault).
-    /// tc4mac backs this with the Keychain or the passphrase vault; a plugin
-    /// never persists credentials itself.
-    func secret(_ operation: PluginSecretOperation) async throws -> String?
 }
 
 /// How far along an operation is. `bytesTransferred` is cumulative for the
@@ -51,69 +72,6 @@ public struct PluginProgress: Sendable, Equatable {
         self.totalBytes = totalBytes
         self.percent = percent
     }
-}
-
-/// TC's MSGTYPE_* set, minus the ones that only make sense for its own UI.
-public struct PluginLogEvent: Sendable, Equatable {
-    public enum Kind: String, Sendable, Codable {
-        case connect
-        case disconnect
-        case details
-        case transferComplete
-        case operationComplete
-        case importantError
-    }
-
-    public var kind: Kind
-    public var message: String
-
-    public init(kind: Kind, message: String) {
-        self.kind = kind
-        self.message = message
-    }
-}
-
-/// The RT_* request kinds. `title` and `message` are optional: leaving them
-/// empty gets the host's own translated wording, which is why TC tells plugin
-/// authors to pass an empty CustomText.
-public struct PluginPrompt: Sendable, Equatable {
-    public enum Kind: String, Sendable, Codable {
-        case userName
-        case password
-        case account
-        case targetDirectory
-        case url
-        case confirmOK
-        case confirmYesNo
-        case confirmOKCancel
-    }
-
-    public var kind: Kind
-    public var title: String?
-    public var message: String?
-    public var defaultValue: String?
-
-    public init(
-        kind: Kind, title: String? = nil, message: String? = nil, defaultValue: String? = nil
-    ) {
-        self.kind = kind
-        self.title = title
-        self.message = message
-        self.defaultValue = defaultValue
-    }
-}
-
-/// The CryptProc operations. `loadWithoutUI` is the reason this is an enum
-/// rather than a getter: TC has FS_CRYPT_LOAD_PASSWORD_NO_UI precisely so
-/// that *editing* a connection never demands the master password — only
-/// *using* it does.
-public enum PluginSecretOperation: Sendable, Equatable {
-    case save(connection: String, secret: String)
-    case load(connection: String)
-    case loadWithoutUI(connection: String)
-    case copy(from: String, to: String)
-    case move(from: String, to: String)
-    case delete(connection: String)
 }
 
 /// What went wrong in a plugin call. Deliberately small and mapped onto

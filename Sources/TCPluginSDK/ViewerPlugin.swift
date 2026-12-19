@@ -27,20 +27,6 @@ public protocol ViewerPlugin: Sendable {
     /// leaves Lister on its built-in text/hex view rather than showing an
     /// error page.
     func render(fileAt url: URL, options: ViewerOptions) async throws -> ViewerContent
-
-    /// A panel thumbnail. Independent of `render`: a plugin may implement
-    /// only this (WLX allows a thumbnail-only plugin, and it is the cheapest
-    /// useful thing a format plugin can do). The host asks only when
-    /// QuickLook has no thumbnail of its own.
-    func thumbnail(forFileAt url: URL, maxSize: CGSize, prefix: Data) async -> Data?
-}
-
-public extension ViewerPlugin {
-    func priority(forFileAt url: URL, prefix: Data) async -> ViewerPriority { .decline }
-    func render(fileAt url: URL, options: ViewerOptions) async throws -> ViewerContent {
-        throw PluginError.notSupported("This plugin does not display files.") // l10n:exempt: boundary key
-    }
-    func thumbnail(forFileAt url: URL, maxSize: CGSize, prefix: Data) async -> Data? { nil }
 }
 
 /// How much a plugin wants a file. Ordered, so the host can simply take the
@@ -66,8 +52,6 @@ public enum ViewerPriority: Int, Sendable, Comparable, Codable {
 public enum ViewerContent: Sendable, Equatable {
     /// Plain text — gets the viewer's font, wrap, and search.
     case text(String)
-    /// Rich text as RTF data, for syntax highlighting or styled documents.
-    case richText(Data)
     /// Markup the host renders read-only. Local resources are not loaded:
     /// a converted document must be self-contained.
     case html(String)
@@ -94,21 +78,16 @@ public struct ViewerProperty: Sendable, Equatable {
     }
 }
 
-/// The WLX show-flags that survive on macOS. The charset trio is gone (one
-/// scalable font), and both dark-mode flags are gone (appearance is
-/// inherited).
+/// The WLX show-flags the host sets (`view.render` `options`). The charset
+/// trio is gone (one scalable font), both dark-mode flags are gone
+/// (appearance is inherited), and the image-layout flags are gone (the host
+/// lays out every image itself). Bit positions are part of SDK 2.
 public struct ViewerOptions: OptionSet, Sendable, Codable {
     public let rawValue: Int
     public init(rawValue: Int) { self.rawValue = rawValue }
 
     /// lcp_wraptext
     public static let wrapText = ViewerOptions(rawValue: 1 << 0)
-    /// lcp_fittowindow
-    public static let fitToWindow = ViewerOptions(rawValue: 1 << 1)
-    /// lcp_fitlargeronly
-    public static let fitLargerOnly = ViewerOptions(rawValue: 1 << 2)
-    /// lcp_center
-    public static let center = ViewerOptions(rawValue: 1 << 3)
     /// Quick View rather than a full Lister window: the plugin may render a
     /// cheaper view, since the cursor moves through files quickly.
     public static let quickView = ViewerOptions(rawValue: 1 << 4)

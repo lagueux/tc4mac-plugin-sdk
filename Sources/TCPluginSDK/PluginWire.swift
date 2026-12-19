@@ -8,12 +8,23 @@ import Foundation
 /// `.tcplugin` bundle in the folder, and a crashed plugin is a closed pipe
 /// rather than a crashed app.
 ///
-/// Each method's payload is its own `Codable` type, carried as raw JSON, so
-/// adding a method or a field never changes this envelope.
+/// Each method's payload is its own `Codable` type encoded as UTF-8 JSON and
+/// carried in the envelope's `payload` field (`Data`, serialized as RFC 4648
+/// base64 on SDK 2), so adding a method or a field never changes this envelope.
+/// See `PluginWireCodec.swift` for the frozen JSON strategies.
 
 /// Which `PluginError` a wire failure carries.
+///
+/// Unknown string values decode leniently as `.failed` so a newer plugin
+/// introducing a new error kind fails only that request instead of closing the
+/// whole connection; non-string JSON values still fail decoding.
 public enum PluginErrorKind: String, Codable, Sendable {
     case notFound, alreadyExists, permissionDenied, cancelled, notSupported, failed
+
+    public init(from decoder: Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        self = PluginErrorKind(rawValue: raw) ?? .failed
+    }
 }
 
 public enum PluginWire {
@@ -39,7 +50,11 @@ public enum PluginWire {
         public var payload: Data?
         public var error: ErrorPayload?
         /// False for an intermediate chunk of a streamed reply (a directory
-        /// batch, a slice of a file); the host keeps reading until true.
+        /// batch) or a non-final keep-alive frame on a negotiated long
+        /// single-reply request (only when `HostServices.singleReplyKeepAlive`
+        /// is set in `HostHello.services`); the host keeps reading until true.
+        /// When absent on decode, defaults to `true` (final); an explicit JSON
+        /// `null` is a decoding error. The encoder always writes `isFinal`.
         public var isFinal: Bool
 
         public init(
@@ -49,6 +64,17 @@ public enum PluginWire {
             self.payload = payload
             self.error = error
             self.isFinal = isFinal
+        }
+
+        public init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            id = try container.decode(Int.self, forKey: .id)
+            payload = try container.decodeIfPresent(Data.self, forKey: .payload)
+            error = try container.decodeIfPresent(ErrorPayload.self, forKey: .error)
+            // Absent means final (true); an explicit JSON null is a decoding error.
+            isFinal = container.contains(.isFinal)
+                ? try container.decode(Bool.self, forKey: .isFinal)
+                : true
         }
     }
 
@@ -85,12 +111,37 @@ public enum PluginWire {
         }
     }
 
+    /// Host capabilities advertised in `HostHello.services`.
+    ///
+    /// Bit assignments are frozen across tc4 hosts on SDK 2. Plugins must
+    /// ignore unknown bits, and must send non-final keep-alive frames on
+    /// single-reply requests only when `.singleReplyKeepAlive` is set.
+    public struct HostServices: OptionSet, Sendable, Equatable, Hashable {
+        public let rawValue: Int
+        public init(rawValue: Int) { self.rawValue = rawValue }
+
+        /// Bit 0 (`1`): the host accepts non-final (`isFinal: false`)
+        /// keep-alive frames on long single-reply requests, each extending the
+        /// inactivity deadline (optionally carrying `PluginPayload.Progress`).
+        public static let singleReplyKeepAlive = HostServices(rawValue: 1 << 0)
+
+        /// Bit 1 (`2`): the host sends `cancel` (`PluginPayload.Cancel`)
+        /// notifications when cancelling or timing out an in-flight request.
+        public static let requestCancellation = HostServices(rawValue: 1 << 1)
+    }
+
     /// The methods a plugin may implement. A plugin answers `notSupported`
     /// for anything outside what its manifest declares.
     public enum Method {
-        /// Handshake: the host sends its version, the plugin replies with
-        /// what it is. Always first, so a mismatch is caught before any work.
+        /// Handshake: the host sends `HostHello` (app version, SDK range, and
+        /// active host-service bits), the plugin replies with `Hello`. Always
+        /// first, so a mismatch is caught before any work.
         public static let hello = "hello"
+        /// Cooperative cancellation: the host sends `PluginPayload.Cancel`
+        /// naming an in-flight wire request id, under its own fresh envelope
+        /// id. Fire-and-forget: the host does not await a reply, and any
+        /// `notSupported` reply from an older plugin is dropped cleanly.
+        public static let cancel = "cancel"
         // File-system plugin
         public static let list = "fs.list"
         public static let stat = "fs.stat"
@@ -111,7 +162,6 @@ public enum PluginWire {
         public static let delete = "fs.delete"
         public static let rename = "fs.rename"
         public static let probe = "fs.probe"
-        public static let execute = "fs.execute"
         // Packer plugin
         public static let archiveEntries = "archive.entries"
         public static let archiveExtract = "archive.extract"
@@ -122,6 +172,86 @@ public enum PluginWire {
         // Content plugin
         public static let contentFields = "content.fields"
         public static let contentValue = "content.value"
+    }
+
+    /// The host's payload for `hello`.
+    ///
+    /// Shipped SDK 2 plugins that ignore `request.payload` on `hello` (the four
+    /// official sample plugins and tolerant decoders) work unchanged. For a
+    /// plugin talking to an older host that sent `{}` on `hello`, an empty JSON
+    /// object decodes to the legacy fallback (`hostVersion: nil`,
+    /// `minimumSDKVersion: PluginWire.minimumSDKVersion`,
+    /// `sdkVersion: PluginWire.sdkVersion`, `services: 0`).
+    ///
+    /// `services` carries a `PluginWire.HostServices` bitmask. A plugin must
+    /// ignore bits it does not know and must send non-final single-reply
+    /// keep-alives only when `.singleReplyKeepAlive` is set.
+    public struct HostHello: Codable, Sendable, Equatable {
+        /// Host marketing version (e.g. `"1.0"`), or `nil` when decoded from a
+        /// legacy `{}` handshake sent by an older host.
+        public var hostVersion: String?
+        public var minimumSDKVersion: Int
+        public var sdkVersion: Int
+        /// Host-owned capability bitmask (`PluginWire.HostServices`); a plugin
+        /// must ignore unknown bits.
+        public var services: Int
+
+        /// Typed view over the `services` bitmask.
+        public var hostServices: HostServices {
+            HostServices(rawValue: services)
+        }
+
+        public init(
+            hostVersion: String?,
+            minimumSDKVersion: Int = PluginWire.minimumSDKVersion,
+            sdkVersion: Int = PluginWire.sdkVersion,
+            services: Int = 0
+        ) {
+            self.hostVersion = hostVersion
+            self.minimumSDKVersion = minimumSDKVersion
+            self.sdkVersion = sdkVersion
+            self.services = services
+        }
+
+        /// The legacy fallback decoded from `{}` sent by an older host.
+        public static let legacy = HostHello(
+            hostVersion: nil,
+            minimumSDKVersion: PluginWire.minimumSDKVersion,
+            sdkVersion: PluginWire.sdkVersion,
+            services: 0)
+
+        public init(from decoder: Decoder) throws {
+            let raw = try decoder.container(keyedBy: AnyCodingKey.self)
+            if raw.allKeys.isEmpty {
+                self = Self.legacy
+                return
+            }
+            let container = try decoder.container(keyedBy: HostHelloCodingKeys.self)
+            hostVersion = try container.decode(String.self, forKey: .hostVersion)
+            minimumSDKVersion = try container.decode(Int.self, forKey: .minimumSDKVersion)
+            sdkVersion = try container.decode(Int.self, forKey: .sdkVersion)
+            services = try container.decode(Int.self, forKey: .services)
+        }
+
+        public func encode(to encoder: Encoder) throws {
+            var container = encoder.container(keyedBy: HostHelloCodingKeys.self)
+            guard let hostVersion else {
+                guard self == Self.legacy else {
+                    throw EncodingError.invalidValue(
+                        self,
+                        EncodingError.Context(
+                            codingPath: encoder.codingPath,
+                            debugDescription:
+                                "HostHello without hostVersion must match HostHello.legacy" // l10n:exempt: diagnostic
+                        ))
+                }
+                return
+            }
+            try container.encode(hostVersion, forKey: .hostVersion)
+            try container.encode(minimumSDKVersion, forKey: .minimumSDKVersion)
+            try container.encode(sdkVersion, forKey: .sdkVersion)
+            try container.encode(services, forKey: .services)
+        }
     }
 
     /// The plugin's answer to `hello`.
@@ -160,8 +290,10 @@ public enum PluginWire {
     /// so there is no SDK-1 compatibility path (owner 2026-09-25).
     public static let minimumSDKVersion = 2
 
-    /// The most a read or write chunk carries. Base64 inside JSON makes a
-    /// frame ~4/3 of this plus the envelope — far under `maxFrameLength`.
+    /// The most a read or write chunk carries. `Chunk.data` / `WriteChunk.data`
+    /// is base64 inside the inner JSON, which is itself base64 inside the
+    /// envelope's `payload`, so a chunk expands to ~16/9 of raw size (~14.2 MiB
+    /// for 8 MiB) — still well under `maxFrameLength`.
     public static let maxChunkBytes = 8 << 20
 
     // MARK: - Framing
@@ -203,275 +335,16 @@ public enum PluginWire {
     }
 }
 
-// MARK: - Payloads
+private enum HostHelloCodingKeys: String, CodingKey {
+    case hostVersion, minimumSDKVersion, sdkVersion, services
+}
 
-/// Payloads are small and explicit so both sides stay readable. File bytes
-/// travel base64 inside JSON in bounded chunks (SDK 2) — ~4/3 the wire size,
-/// the one place this wire is wasteful.
-public enum PluginPayload {
-    public struct Path: Codable, Sendable {
-        public var path: String
-        public init(path: String) { self.path = path }
-    }
-
-    public struct Entry: Codable, Sendable, Equatable {
-        public var name: String
-        public var isDirectory: Bool
-        public var size: Int64?
-        public var modified: Date?
-        public var posixPermissions: UInt16?
-
-        public init(
-            name: String, isDirectory: Bool, size: Int64? = nil,
-            modified: Date? = nil, posixPermissions: UInt16? = nil
-        ) {
-            self.name = name
-            self.isDirectory = isDirectory
-            self.size = size
-            self.modified = modified
-            self.posixPermissions = posixPermissions
-        }
-    }
-
-    public struct Entries: Codable, Sendable {
-        public var entries: [Entry]
-        public init(entries: [Entry]) { self.entries = entries }
-    }
-
-    public struct Chunk: Codable, Sendable {
-        public var data: Data
-        public init(data: Data) { self.data = data }
-    }
-
-    /// fs.openRead: read `path` starting `offset` bytes in (resume).
-    public struct OpenRead: Codable, Sendable {
-        public var path: String
-        public var offset: UInt64
-        public init(path: String, offset: UInt64 = 0) {
-            self.path = path
-            self.offset = offset
-        }
-    }
-
-    /// fs.openWrite: bytes for `path`, which must stay INVISIBLE under that
-    /// name until fs.commitWrite (stage under another name, publish on commit)
-    /// and vanish on fs.abortWrite — the all-or-nothing publish every tc4mac
-    /// backend gives. `resumeAt`: the offset already present, for plugins
-    /// declaring `.resume`.
-    public struct OpenWrite: Codable, Sendable {
-        public var path: String
-        public var resumeAt: UInt64?
-        public init(path: String, resumeAt: UInt64? = nil) {
-            self.path = path
-            self.resumeAt = resumeAt
-        }
-    }
-
-    /// The reply to fs.openRead / fs.openWrite, and the argument of every
-    /// call on that open file. Handles are the plugin's to number.
-    public struct Handle: Codable, Sendable, Equatable {
-        public var handle: Int
-        public init(handle: Int) { self.handle = handle }
-    }
-
-    /// fs.readChunk: up to `maxBytes` (never above `PluginWire.maxChunkBytes`)
-    /// of the next bytes. The reply is a `Chunk`; an EMPTY chunk means end
-    /// of file.
-    public struct ReadChunk: Codable, Sendable {
-        public var handle: Int
-        public var maxBytes: Int
-        public init(handle: Int, maxBytes: Int) {
-            self.handle = handle
-            self.maxBytes = maxBytes
-        }
-    }
-
-    /// fs.writeChunk: the next bytes, in order. The reply is empty; the host
-    /// sends the next chunk only after it.
-    public struct WriteChunk: Codable, Sendable {
-        public var handle: Int
-        public var data: Data
-        public init(handle: Int, data: Data) {
-            self.handle = handle
-            self.data = data
-        }
-    }
-
-    public struct Delete: Codable, Sendable {
-        public var path: String
-        public var isDirectory: Bool
-        public init(path: String, isDirectory: Bool) {
-            self.path = path
-            self.isDirectory = isDirectory
-        }
-    }
-
-    public struct Rename: Codable, Sendable {
-        public var path: String
-        public var newPath: String
-        public var copy: Bool
-        public init(path: String, newPath: String, copy: Bool) {
-            self.path = path
-            self.newPath = newPath
-            self.copy = copy
-        }
-    }
-
-    /// One archive entry on the wire — `ArchiveEntryHeader` without the
-    /// types JSON cannot carry directly.
-    public struct ArchiveEntry: Codable, Sendable, Equatable {
-        public var path: String
-        public var isDirectory: Bool
-        public var size: Int64?
-        public var packedSize: Int64?
-        public var modified: Date?
-        public var isEncrypted: Bool
-        public var method: String?
-
-        public init(
-            path: String, isDirectory: Bool = false, size: Int64? = nil,
-            packedSize: Int64? = nil, modified: Date? = nil,
-            isEncrypted: Bool = false, method: String? = nil
-        ) {
-            self.path = path
-            self.isDirectory = isDirectory
-            self.size = size
-            self.packedSize = packedSize
-            self.modified = modified
-            self.isEncrypted = isEncrypted
-            self.method = method
-        }
-    }
-
-    public struct ArchiveEntries: Codable, Sendable {
-        public var entries: [ArchiveEntry]
-        public init(entries: [ArchiveEntry]) { self.entries = entries }
-    }
-
-    /// Which archive, and where the extracted file should land.
-    public struct Extract: Codable, Sendable {
-        public var archive: String
-        public var entry: String
-        public var destination: String
-
-        public init(archive: String, entry: String, destination: String) {
-            self.archive = archive
-            self.entry = entry
-            self.destination = destination
-        }
-    }
-
-    /// Files to add, with the names they take inside the archive.
-    /// One file being added, with the name it takes inside the archive.
-    public struct PackInput: Codable, Sendable {
-        public var source: String
-        public var pathInArchive: String
-        public init(source: String, pathInArchive: String) {
-            self.source = source
-            self.pathInArchive = pathInArchive
-        }
-    }
-
-    public struct Pack: Codable, Sendable {
-        public var archive: String
-        public var files: [PackInput]
-        public var savePaths: Bool
-        public var compressionLevel: Int?
-
-        public init(
-            archive: String, files: [PackInput], savePaths: Bool = true,
-            compressionLevel: Int? = nil
-        ) {
-            self.archive = archive
-            self.files = files
-            self.savePaths = savePaths
-            self.compressionLevel = compressionLevel
-        }
-    }
-
-    /// A file offered to a viewer plugin, with the first bytes so it can
-    /// sniff a header without opening anything.
-    public struct ViewFile: Codable, Sendable {
-        public var path: String
-        public var prefix: Data
-        public var options: Int
-
-        public init(path: String, prefix: Data, options: Int = 0) {
-            self.path = path
-            self.prefix = prefix
-            self.options = options
-        }
-    }
-
-    public struct ViewPriority: Codable, Sendable {
-        public var priority: Int
-        public init(priority: Int) { self.priority = priority }
-    }
-
-    /// Rendered content: `kind` names the case, and exactly one payload
-    /// field carries it.
-    /// One labelled row of a properties view.
-    public struct ViewProperty: Codable, Sendable {
-        public var group: String?
-        public var name: String
-        public var value: String
-        public init(group: String? = nil, name: String, value: String) {
-            self.group = group
-            self.name = name
-            self.value = value
-        }
-    }
-
-    public struct ViewContent: Codable, Sendable {
-        public var kind: String  // text | html | image | pdf | properties
-        public var text: String?
-        public var data: Data?
-        public var properties: [ViewProperty]?
-
-        public init(
-            kind: String, text: String? = nil, data: Data? = nil,
-            properties: [ViewProperty]? = nil
-        ) {
-            self.kind = kind
-            self.text = text
-            self.data = data
-            self.properties = properties
-        }
-    }
-
-    /// One field a content plugin offers.
-    public struct Field: Codable, Sendable {
-        public var id: String
-        public var displayName: String
-        public var kind: String
-        public init(id: String, displayName: String, kind: String) {
-            self.id = id
-            self.displayName = displayName
-            self.kind = kind
-        }
-    }
-
-    public struct Fields: Codable, Sendable {
-        public var fields: [Field]
-        public init(fields: [Field]) { self.fields = fields }
-    }
-
-    /// Which field, for which file.
-    public struct FieldRequest: Codable, Sendable {
-        public var field: String
-        public var path: String
-        public init(field: String, path: String) {
-            self.field = field
-            self.path = path
-        }
-    }
-
-    public struct DestinationState: Codable, Sendable, Equatable {
-        public var state: String  // absent | exists | resumable | unknown
-        public var offset: UInt64?
-        public init(state: String, offset: UInt64? = nil) {
-            self.state = state
-            self.offset = offset
-        }
-    }
+/// Dynamic coding key used by `PluginWire.HostHello` to detect a genuinely
+/// empty legacy `{}` JSON object without confusing it with an object that
+/// contains only unrecognized keys.
+private struct AnyCodingKey: CodingKey {
+    var stringValue: String
+    var intValue: Int?
+    init?(stringValue: String) { self.stringValue = stringValue }
+    init?(intValue: Int) { nil }
 }
