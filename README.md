@@ -55,7 +55,7 @@ await PluginServer(
 ```
 
 `Sources/SamplePluginMemoryFS` in this repository is a complete working
-example.
+example, including a slow read that sends keep-alives and stops on cancel.
 
 The user installs and removes plugins in **Configuration ▸ Plugins**.
 Installing is not consenting to run: a plugin starts only once it is also
@@ -82,6 +82,14 @@ present only when keep-alive was granted, and its `report(_:)` returns
 long loops. A plugin that never reports progress cannot be interrupted
 except through that task cancellation. `services.supportsCancellation` and
 `services.require(_:)` let you test for a service rather than assume it.
+
+Keep-alives reach the host from `archive.extract`, `archive.pack` and the six
+long file-system methods (`fs.openRead`, `fs.readChunk`, `fs.writeChunk`,
+`fs.commitWrite`, `fs.delete`, `fs.rename`). **`viewer.render` has no
+keep-alive route in 3.0:** `ViewerPlugin.render` receives no services, so a
+render must finish within the host's deadline. A route is planned for 3.1.
+The sample's `/slow.bin` (in `Sources/SamplePluginMemoryFS`) shows
+keep-alive and cancel in use.
 
 **File bytes are pulled, a chunk at a time (SDK 2).** A file-system plugin
 answers `fs.openRead` / `fs.readChunk` (an empty chunk is end of file) and

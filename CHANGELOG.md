@@ -27,8 +27,21 @@ compiled against 2.x keep loading in tc4mac. Source code written against
 - `PluginManifest.executable`, manifest validation
   (`validationIssue(...)`, `PluginManifestValidationIssue`) and
   `HostVersion(exactly:)`.
-- `SamplePluginMemoryFS`, a complete sample plugin built on `PluginServer`,
-  and the SDK test suite (golden wire frames included).
+- `SamplePluginMemoryFS`, a complete sample plugin built on `PluginServer`.
+  Opening its `/slow.bin` reports progress through the granted services,
+  so it sends keep-alives only when the host advertises bit `1`, and stops
+  with `PluginError.cancelled` on a host `cancel`; tests run the sample as a
+  child process to prove both.
+- The SDK test suite (golden wire frames included).
+
+### Known limits
+
+- `viewer.render` has no keep-alive route: `ViewerPlugin.render` receives
+  no `PluginHostServices`, so a render cannot extend its deadline even when
+  the host grants `.singleReplyKeepAlive`. Planned for 3.1.
+- `PluginProgress.source` is required, so a plugin cannot send a keep-alive
+  without a source through the SDK, although the wire allows every
+  `PluginPayload.Progress` field to be absent.
 
 ### Changed
 
@@ -52,9 +65,11 @@ compiled against 2.x keep loading in tc4mac. Source code written against
   `.multipleFiles`, `.options`, `.detectByContent`, `.searchable`,
   `.encrypt`, `.solid`, `.multiVolume`; `PackerOptions.moveFiles` and
   `.encrypt`; `ArchiveEntryHeader.posixPermissions`.
-- From `ViewerPlugin`: `thumbnail(forFileAt:maxSize:prefix:)`;
-  `ViewerContent.richText`; `ViewerOptions.fitToWindow`, `.fitLargerOnly`,
-  `.center`.
+- From `ViewerPlugin`: `thumbnail(forFileAt:maxSize:prefix:)`; the default
+  implementations of `priority(forFileAt:prefix:)` (which declined) and
+  `render(fileAt:options:)` (which threw), so every viewer must now
+  implement both; `ViewerContent.richText`; `ViewerOptions.fitToWindow`,
+  `.fitLargerOnly`, `.center`.
 - `PluginHostServices.log`, `request` and `secret`, and the types
   `PluginLogEvent`, `PluginPrompt`, `PluginSecretOperation`.
 
@@ -78,7 +93,10 @@ compiled against 2.x keep loading in tc4mac. Source code written against
    `pack` → `WritablePackerPlugin`. Read-only plugins adopt nothing extra.
 5. Delete implementations of removed members (`execute`,
    `operationWillBegin`, `operationDidEnd`, `canHandle`, `nextVolume`,
-   packer `delete`, `thumbnail`). Replace `ViewerContent.richText` with
+   packer `delete`, `thumbnail`). A viewer that relied on the old default
+   `priority` or `render` (for example a thumbnail-only viewer) must now
+   implement both: return `.decline` from `priority` for files it does not
+   handle, and throw from `render` to leave Lister on its built-in view. Replace `ViewerContent.richText` with
    `.html` or `.text`. Drop removed option and capability bits from your
    code.
 6. If you used `XPCContentProvider`, serve the provider through
