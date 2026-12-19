@@ -5,7 +5,7 @@ only on Foundation — writing a plugin never means taking on the app's
 internals.
 
 ```swift
-.package(url: "https://github.com/lagueux/tc4mac-plugin-sdk.git", from: "2.0.0")
+.package(url: "https://github.com/lagueux/tc4mac-plugin-sdk.git", from: "3.0.0")
 ```
 
 ## The four kinds of plugin
@@ -22,7 +22,13 @@ cannot load on macOS; these are the native equivalents.
 | `ViewerPlugin` | WLX | A file type Lister and Quick View can display |
 | `ContentProvider` | WDX | Extra columns, searchable fields, and Multi-Rename placeholders |
 
-One plugin may implement several.
+One plugin may implement several. Writing is opt-in by protocol: a file
+system adopts `WritableFileSystemPlugin`, `DeletableFileSystemPlugin`,
+`DirectoryCreatingFileSystemPlugin`, `RenamableFileSystemPlugin` or
+`ResumableFileSystemPlugin` for each operation it supports, and a packer
+that can create archives adopts `WritablePackerPlugin`. The capability bits
+sent to tc4mac are derived from the protocols adopted, so they cannot
+disagree with the code.
 
 ## How a plugin runs
 
@@ -32,19 +38,50 @@ and output (`PluginWire`), so a crash degrades one feature instead of taking
 the app down, and a plugin can be written in any language that can read a
 pipe.
 
+You do not write that loop. `PluginServer` reads the frames, answers the
+`hello` handshake, dispatches each request to your implementation, writes
+the replies and cleans up when tc4mac closes the pipe. A plugin's
+`main.swift` is one call:
+
+```swift
+import TCPluginSDK
+
+await PluginServer(
+    id: "com.example.myfs",
+    displayName: "My File System",
+    fileSystem: MyFileSystem(),
+    content: MyColumns()
+).run()
+```
+
+`Sources/SamplePluginMemoryFS` in this repository is a complete working
+example.
+
 The user installs and removes plugins in **Configuration ▸ Plugins**.
 Installing is not consenting to run: a plugin starts only once it is also
 switched on, and never if its signature cannot be verified.
 
 ## Three rules worth knowing before you start
 
-**Declare what you can actually do.** Every plugin type carries a capability
-set. tc4mac gates its dialogs on it, so an action you do not declare is never
-offered — better than offering it and failing halfway.
+**Adopt only what you can actually do.** A write operation exists only if
+you adopt its protocol; a request for one you did not adopt is answered
+`notSupported` by `PluginServer`, never sent to your code.
 
-**Progress is also cancellation.** `PluginHostServices.report` returns `false`
-once the user cancels. A plugin that never reports progress cannot be
-interrupted. Call it during any long operation and stop when it says so.
+**Progress is also cancellation (keep-alive and cancel, SDK 2 host
+services).** At the handshake tc4mac advertises the services it offers in
+`HostHello.services`: bit `1` (`PluginWire.HostServices.singleReplyKeepAlive`)
+lets a plugin send keep-alive progress frames on a long single-reply request,
+each of which extends that request's deadline; bit `2`
+(`.requestCancellation`) means tc4mac sends a `cancel` frame for a request
+it abandons. `PluginServer` hands you the result as a `PluginHostServices`
+in `connect(services:)` and in `extract`/`pack`. `services.progress` is
+present only when keep-alive was granted, and its `report(_:)` returns
+`false` once the user cancels; stop and throw `PluginError.cancelled` then.
+`PluginServer` also cancels the Swift task of a request named by a host
+`cancel`, so check `Task.isCancelled` (or `try Task.checkCancellation()`) in
+long loops. A plugin that never reports progress cannot be interrupted
+except through that task cancellation. `services.supportsCancellation` and
+`services.require(_:)` let you test for a service rather than assume it.
 
 **File bytes are pulled, a chunk at a time (SDK 2).** A file-system plugin
 answers `fs.openRead` / `fs.readChunk` (an empty chunk is end of file) and
@@ -54,6 +91,12 @@ whatever the file size. A written file must stay invisible under its name
 until `fs.commitWrite` — stage it elsewhere and publish on commit — and
 `fs.abortWrite` must leave no trace. SDK 2 replaced SDK 1's whole-file
 `fs.read` / `fs.write`; tc4mac refuses plugins built against SDK 1.
+
+## Upgrading
+
+SDK 3 removes API that tc4mac never called and moves writing into separate
+protocols. The wire is unchanged. See `CHANGELOG.md` for the migration
+steps.
 
 ## Samples
 
