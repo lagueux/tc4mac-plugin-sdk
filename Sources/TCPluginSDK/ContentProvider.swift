@@ -25,9 +25,9 @@ public struct FieldDescriptor: Equatable, Sendable {
     }
 }
 
-/// One source of field values — a built-in provider, a test double, or (next
-/// slices) an ExtensionKit-backed plugin adapter. Mechanism-agnostic on
-/// purpose (ADR-006): the pipeline neither knows nor cares where values come
+/// One source of field values — a built-in provider, a test double, or an
+/// out-of-process plugin adapter. Mechanism-agnostic on purpose
+/// (Architecture §2.6): the pipeline neither knows nor cares where values come
 /// from.
 public protocol ContentProvider: Sendable {
     /// Stable identifier, used to attribute fields ("builtin.fileinfo",

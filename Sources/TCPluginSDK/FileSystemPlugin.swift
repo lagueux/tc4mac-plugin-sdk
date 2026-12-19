@@ -10,19 +10,25 @@ import Foundation
 /// Where WFX has FsFindFirst/FsFindNext/FsFindClose with an opaque handle and
 /// several searches open at once, this has one streaming `list`: Swift's
 /// async sequence carries the same state with none of the handle bookkeeping.
+///
+/// This is the read-only core. Each write the wire carries is its own
+/// protocol (`WritableFileSystemPlugin`, `DeletableFileSystemPlugin`,
+/// `DirectoryCreatingFileSystemPlugin`, `RenamableFileSystemPlugin`,
+/// `ResumableFileSystemPlugin`); a plugin adopts the ones it implements and
+/// its `capabilities` follow from them.
 public protocol FileSystemPlugin: Sendable {
-    /// What this plugin can do, so the host enables only what works
-    /// (TC caches the equivalent WFX/WCX capability bits at install time).
+    /// What this plugin can do, so the host enables only what works. Derived
+    /// from the capability protocols the plugin adopts; a proxy for a plugin
+    /// in another process supplies what that plugin declared at handshake.
     var capabilities: FileSystemPluginCapabilities { get }
 
-    /// Opens a session. The plugin keeps whatever connection it needs; the
-    /// host calls `disconnect` when the user leaves or quits. `services` is
-    /// how the plugin reports progress, logs, prompts, and reads passwords.
-    func connect(services: any PluginHostServices) async throws
+    /// Called by the SDK runtime once the handshake is done. `services` holds
+    /// what the host granted, the only way a file-system plugin reaches
+    /// progress reporting. The default does nothing.
+    func connect(services: PluginHostServices) async throws
 
-    /// TC's FsDisconnect. Only offered in the UI when `.session` is declared:
-    /// TC's rule is that a connectionless plugin must not advertise a
-    /// Disconnect it cannot honour.
+    /// Called by the SDK runtime when the host closes the plugin's input: the
+    /// place to end a session or drop a connection. The default does nothing.
     func disconnect() async
 
     /// Streams a directory in batches, like every other VFS backend.
@@ -32,53 +38,61 @@ public protocol FileSystemPlugin: Sendable {
     /// Opens `path` for reading from `offset` (resume). Bytes are PULLED a
     /// chunk at a time (SDK 2), so memory stays bounded whatever the size.
     func openRead(_ path: String, offset: UInt64) async throws -> any PluginReadStream
+}
+
+/// A plugin that can create files (`fs.openWrite`, capability `.write`).
+public protocol WritableFileSystemPlugin: FileSystemPlugin {
     /// Opens `path` for writing. Nothing may appear under `path` until the
     /// stream commits, and an abort leaves no trace. Resumable plugins
     /// receive `resumeAt` — the byte offset already present at the destination.
     func openWrite(_ path: String, resumeAt: UInt64?) async throws -> any PluginWriteStream
+}
 
-    func makeDirectory(_ path: String) async throws
+/// A plugin that can remove files and folders (`fs.delete`, `.delete`).
+public protocol DeletableFileSystemPlugin: FileSystemPlugin {
     func delete(_ path: String, isDirectory: Bool) async throws
-    /// Rename or move **within** this plugin's namespace — WFX's
-    /// FsRenMovFile, which is why remote-to-remote copying never round-trips
-    /// through a local file.
+}
+
+/// A plugin that can create folders (`fs.makeDirectory`, `.makeDirectory`).
+public protocol DirectoryCreatingFileSystemPlugin: FileSystemPlugin {
+    func makeDirectory(_ path: String) async throws
+}
+
+/// A plugin that can rename, move or copy inside its own namespace
+/// (`fs.rename`, `.rename`) — WFX's FsRenMovFile, which is why
+/// remote-to-remote copying never round-trips through a local file.
+public protocol RenamableFileSystemPlugin: FileSystemPlugin {
     func rename(_ path: String, to newPath: String, copy: Bool) async throws
+}
 
-    /// What already exists at `path`, asked BEFORE any bytes move. This is
-    /// WFX's two-call protocol (FsGetFile/FsPutFile called once with no
-    /// OVERWRITE flag, answering FS_FILE_EXISTS or
-    /// FS_FILE_EXISTSRESUMEALLOWED) made explicit, so the collision dialog
-    /// can offer Resume truthfully instead of guessing.
+/// A plugin that can say what already exists at a destination before any
+/// bytes move (`fs.probe`, `.resume`). This is WFX's two-call protocol
+/// (FsGetFile/FsPutFile called once with no OVERWRITE flag, answering
+/// FS_FILE_EXISTS or FS_FILE_EXISTSRESUMEALLOWED) made explicit, so the
+/// collision dialog can offer Resume truthfully instead of guessing.
+public protocol ResumableFileSystemPlugin: FileSystemPlugin {
     func probe(_ path: String) async throws -> PluginDestinationState
-
-    /// FsExecuteFile: what happens when the user opens a row. Lets a plugin
-    /// root offer its own actions ("Add connection…"), redirect the panel
-    /// elsewhere, or ask the host to download and open the file.
-    func execute(_ verb: PluginExecVerb, on path: String) async throws -> PluginExecResult
-
-    /// FsStatusInfo: the host brackets each operation so a plugin can pool
-    /// connections or flush caches. Optional — the default ignores it.
-    func operationWillBegin(_ operation: PluginOperation, at path: String) async
-    func operationDidEnd(_ operation: PluginOperation, at path: String) async
 }
 
 public extension FileSystemPlugin {
+    var capabilities: FileSystemPluginCapabilities {
+        var declared: FileSystemPluginCapabilities = []
+        if self is any WritableFileSystemPlugin { declared.insert(.write) }
+        if self is any DeletableFileSystemPlugin { declared.insert(.delete) }
+        if self is any DirectoryCreatingFileSystemPlugin { declared.insert(.makeDirectory) }
+        if self is any RenamableFileSystemPlugin { declared.insert(.rename) }
+        if self is any ResumableFileSystemPlugin { declared.insert(.resume) }
+        return declared
+    }
+
+    func connect(services: PluginHostServices) async throws {}
     func disconnect() async {}
-    func operationWillBegin(_ operation: PluginOperation, at path: String) async {}
-    func operationDidEnd(_ operation: PluginOperation, at path: String) async {}
-    func probe(_ path: String) async throws -> PluginDestinationState {
-        // Without a cheap existence check the honest answer is "ask the
-        // engine to find out", which is what .unknown means.
-        .unknown
-    }
-    func execute(_ verb: PluginExecVerb, on path: String) async throws -> PluginExecResult {
-        .notHandled
-    }
 }
 
-/// The WFX/WCX capability bits, natively. Declared once and honoured by the
-/// UI: an action the plugin cannot do is disabled rather than offered and
-/// then failed.
+/// The capability bits a file-system plugin declares at handshake
+/// (`fileSystemCapabilities`), one per write the wire carries. The host reads
+/// each of them: an action the plugin cannot do is refused rather than
+/// offered and then failed. Bit positions are part of SDK 2 and never move.
 public struct FileSystemPluginCapabilities: OptionSet, Sendable, Codable {
     public let rawValue: Int
     public init(rawValue: Int) { self.rawValue = rawValue }
@@ -89,15 +103,10 @@ public struct FileSystemPluginCapabilities: OptionSet, Sendable, Codable {
     public static let rename = FileSystemPluginCapabilities(rawValue: 1 << 3)
     /// Uploads can continue from an offset (FS_FILE_EXISTSRESUMEALLOWED).
     public static let resume = FileSystemPluginCapabilities(rawValue: 1 << 4)
-    /// Has a connection worth disconnecting — gates the Disconnect command.
-    public static let session = FileSystemPluginCapabilities(rawValue: 1 << 5)
-    /// Wants its own connection per parallel transfer (TC's BG_ASK_USER):
-    /// the Transfer Manager asks before fanning out.
-    public static let ownConnectionPerTransfer =
-        FileSystemPluginCapabilities(rawValue: 1 << 6)
-    /// Rows are really local files (FsLinksToLocalFiles) — the panel may
-    /// hand their paths straight to other tools.
-    public static let backedByLocalFiles = FileSystemPluginCapabilities(rawValue: 1 << 7)
+
+    /// Every bit the host reads. Anything else a plugin declares is dropped.
+    public static let allSupported: FileSystemPluginCapabilities =
+        [.write, .delete, .makeDirectory, .rename, .resume]
 }
 
 /// What `probe` found at a destination.
@@ -108,42 +117,6 @@ public enum PluginDestinationState: Sendable, Equatable {
     case existsResumable(offset: UInt64)
     /// The plugin cannot say cheaply; the engine falls back to its own check.
     case unknown
-}
-
-/// FsExecuteFile's verbs.
-public enum PluginExecVerb: Sendable, Equatable {
-    case open
-    case properties
-    /// TC passes "chmod xxx"; POSIX mode here, since that is what macOS has.
-    case setPosixMode(UInt16)
-    /// TC's "quote <commandline>" — a command typed in the command line.
-    case command(String)
-}
-
-/// What the host should do after `execute`.
-public enum PluginExecResult: Sendable, Equatable {
-    /// The plugin did it; nothing further.
-    case handled
-    /// Not ours — the host applies its normal behaviour.
-    case notHandled
-    /// Show this path instead (FS_EXEC_SYMLINK: how plugins implement
-    /// "cd elsewhere" and shortcut rows).
-    case redirect(String)
-    /// Copy it to a temporary file and open that (FS_EXEC_YOURSELF).
-    case downloadAndOpen
-}
-
-/// The FS_STATUS_OP_* set, trimmed to the operations tc4mac actually runs.
-public enum PluginOperation: String, Sendable, Codable, Equatable {
-    case list
-    case get
-    case put
-    case rename
-    case delete
-    case makeDirectory
-    case calculateSize
-    case search
-    case synchronize
 }
 
 /// An open file being read (SDK 2): each `read` returns up to `maxBytes` of
