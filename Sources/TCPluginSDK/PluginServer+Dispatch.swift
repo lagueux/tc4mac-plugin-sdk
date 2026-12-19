@@ -228,8 +228,11 @@ actor PluginServerSession {
     private func dispatchViewerRender(_ request: PluginWire.Request) async throws {
         guard let viewer = server.viewer else { throw PluginError.notSupported(request.method) }
         let ask: PluginPayload.ViewFile = try decode(request)
+        let services = makeServices(requestID: request.id)
         let rendered = try await viewer.render(
-            fileAt: URL(filePath: ask.path), options: ViewerOptions(rawValue: ask.options))
+            fileAt: URL(filePath: ask.path),
+            options: ViewerOptions(rawValue: ask.options),
+            services: services)
         let wireContent: PluginPayload.ViewContent
         switch rendered {
         case .text(let text):

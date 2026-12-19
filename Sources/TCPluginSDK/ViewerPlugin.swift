@@ -27,6 +27,24 @@ public protocol ViewerPlugin: Sendable {
     /// leaves Lister on its built-in text/hex view rather than showing an
     /// error page.
     func render(fileAt url: URL, options: ViewerOptions) async throws -> ViewerContent
+
+    /// Converts the file into something the host renders, receiving the
+    /// negotiated host services. When the host granted `.singleReplyKeepAlive`,
+    /// `services.progress?.report(_:)` emits keep-alive frames that extend the
+    /// `viewer.render` inactivity deadline and returns `false` once cancelled.
+    /// Defaults to `render(fileAt:options:)`, keeping SDK 3.0 viewer plugins
+    /// source-compatible.
+    func render(
+        fileAt url: URL, options: ViewerOptions, services: PluginHostServices
+    ) async throws -> ViewerContent
+}
+
+public extension ViewerPlugin {
+    func render(
+        fileAt url: URL, options: ViewerOptions, services: PluginHostServices
+    ) async throws -> ViewerContent {
+        try await render(fileAt: url, options: options)
+    }
 }
 
 /// How much a plugin wants a file. Ordered, so the host can simply take the
