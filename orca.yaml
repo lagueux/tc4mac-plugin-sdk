@@ -1,0 +1,6 @@
+# Orca workspace configuration for lagueux/tc4mac-plugin-sdk
+#
+# Zero external SwiftPM dependencies (Foundation only). `swift build` and
+# `swift test` run directly without workspace setup steps or environment
+# secrets.
+setupAgentStartupPolicy: wait-for-setup
