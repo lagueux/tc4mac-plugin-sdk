@@ -9,7 +9,7 @@ public enum PluginType: String, Codable, Sendable, CaseIterable {
     case content     // WDX: custom columns / fields
 }
 
-/// manifest.json inside a .tcplugin bundle (Plugin System §2): what the plugin
+/// manifest.json inside a .tc4mplugin bundle (Plugin System §2): what the plugin
 /// is and what it declares, read before any code runs.
 public struct PluginManifest: Codable, Equatable, Sendable {
     /// Reverse-DNS identifier, unique per plugin ("com.example.sevenzip").
@@ -115,7 +115,7 @@ extension PluginManifest {
 
         let labels = id.split(separator: ".", omittingEmptySubsequences: false)
         guard labels.count >= 2,
-              id.utf8.count + ".tcplugin".utf8.count <= Self.maximumPathComponentBytes,
+              id.utf8.count + ".tc4mplugin".utf8.count <= Self.maximumPathComponentBytes,
               labels.allSatisfy({ label in
                   !label.isEmpty && label.unicodeScalars.allSatisfy(Self.isIdentifierCharacter)
               }) else {

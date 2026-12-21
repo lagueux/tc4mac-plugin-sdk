@@ -1,4 +1,5 @@
 import Foundation
+import TCPluginSDK
 import Testing
 
 /// The public SDK declares only what the wire carries (audit 2026-12-07
@@ -95,5 +96,10 @@ struct PluginSDKSurfaceTests {
                 #expect(!text.contains(member), "\(file) still declares \(member)")
             }
         }
+    }
+
+    @Test("wire sdkVersion remains 2 across the bundle extension cutover")
+    func wireSDKVersionRemainsTwo() {
+        #expect(PluginWire.sdkVersion == 2)
     }
 }
