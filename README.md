@@ -5,7 +5,7 @@ only on Foundation — writing a plugin never means taking on the app's
 internals.
 
 ```swift
-.package(url: "https://github.com/lagueux/tc4mac-plugin-sdk.git", from: "3.1.0")
+.package(url: "https://github.com/lagueux/tc4mac-plugin-sdk.git", from: "3.1.1")
 ```
 
 ## The four kinds of plugin
@@ -32,7 +32,7 @@ disagree with the code.
 
 ## How a plugin runs
 
-A plugin is an ordinary executable in a `.tcplugin` bundle. tc4mac starts it
+A plugin is an ordinary executable in a `.tc4mplugin` bundle. tc4mac starts it
 in its own process and speaks length-prefixed JSON over its standard input
 and output (`PluginWire`), so a crash degrades one feature instead of taking
 the app down, and a plugin can be written in any language that can read a

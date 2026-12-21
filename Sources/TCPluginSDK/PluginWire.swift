@@ -5,7 +5,7 @@ import Foundation
 /// input and output — the same shape the SFTP transport uses, and for the
 /// same reasons. It is language-agnostic (the SDK promises Swift, C, and
 /// Rust plugins), it needs no installation ceremony beyond dropping a
-/// `.tcplugin` bundle in the folder, and a crashed plugin is a closed pipe
+/// `.tc4mplugin` bundle in the folder, and a crashed plugin is a closed pipe
 /// rather than a crashed app.
 ///
 /// Each method's payload is its own `Codable` type encoded as UTF-8 JSON and

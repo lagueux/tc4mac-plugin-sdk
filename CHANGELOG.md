@@ -1,5 +1,34 @@
 # Changelog
 
+## 3.1.1
+
+Patch release aligning the SDK with macOS's `.tc4mplugin` plugin bundle
+extension cutover. 100% source- and API-compatible with `3.1.0` — the wire
+protocol (`PluginWire.sdkVersion == 2`) and every public Swift declaration
+are unchanged, and `Sources/TCPluginSDK` matches `lagueux/tc4mac`
+(`a10a2fd4`) byte for byte.
+
+### Changed
+
+- Adopted the `.tc4mplugin` macOS plugin bundle extension (replacing the
+  previous macOS bundle extension). `tc4mac` drops the old extension with
+  no fallback, so plugin authors must rename or rebuild bundles as
+  `<id>.tc4mplugin`.
+- Lowered the install-time manifest `id` length limit in
+  `PluginManifest.validationIssue(for: .installation)` from 246 to 244
+  UTF-8 bytes so `<id>.tc4mplugin` fits within one 255-byte path component.
+  Already-installed plugins (`validationIssue(for: .installed)`) retain the
+  permissive nonempty-`id` rule unchanged.
+- Updated SDK doc comments and `README.md` for `.tc4mplugin` and `3.1.1`.
+
+### Added
+
+- `PluginManifestIDLengthTests` covering the 244-byte install acceptance
+  bound, 245-byte install rejection, permissive `.installed` validation,
+  and multi-byte UTF-8 / empty-`id` boundaries.
+- `PluginSDKSurfaceTests.wireSDKVersionRemainsTwo` pinning
+  `PluginWire.sdkVersion == 2` across the bundle extension cutover.
+
 ## 3.1.0
 
 Additive release adding negotiated keep-alive and cancellation support to
